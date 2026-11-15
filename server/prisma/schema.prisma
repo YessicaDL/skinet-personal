@@ -1,7 +1,8 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
+// ============================================================
+// Sistema de Control de Personal - Skinet Internet
+// Esquema Prisma 7 + MySQL 8.4  (version 2, basada en los Excel reales)
+// Tablas en MySQL: snake_case (@@map)
+// ============================================================
 
 generator client {
   provider = "prisma-client"
@@ -10,4 +11,638 @@ generator client {
 
 datasource db {
   provider = "mysql"
+}
+
+// ------------------------------------------------------------
+// ENUMS
+// ------------------------------------------------------------
+
+enum Rol {
+  EMPLEADO
+  SUPERVISOR
+  ADMINISTRADOR
+}
+
+// Lo que dice cada celda del calendario de horarios
+enum TipoDia {
+  LABORAL
+  DESCANSO
+  DESCANSO_OBLIGATORIO // "D/O"
+  VACACIONES
+  PERMISO
+  INCAPACIDAD
+  CAPACITACION // "CAP", "CURSO", "INTEGRACION"
+  GUARDIA
+  FESTIVO
+  SIN_ASIGNAR // "--", "PENDIENTE"
+}
+
+enum EstadoPeriodo {
+  ABIERTO
+  CERRADO
+}
+
+enum TipoMovimiento {
+  ENTRADA
+  SALIDA
+}
+
+enum OrigenRegistro {
+  FOTO
+  MANUAL // capturado por la supervisora
+}
+
+enum EstadoRevision {
+  VALIDO
+  REVISION_MANUAL
+  RECHAZADO
+}
+
+// Resultado del dia (leyenda de colores del Excel de asistencia)
+enum EstadoAsistencia {
+  PENDIENTE
+  ASISTENCIA // "HORARIO"
+  RETARDO
+  INASISTENCIA
+  SALIDA_ANTICIPADA
+  DESCANSO
+  VACACIONES
+  PERMISO
+  INCAPACIDAD
+  CAPACITACION
+}
+
+enum TipoIncidencia {
+  RETARDO
+  INASISTENCIA
+  SALIDA_ANTICIPADA
+  SIN_FOTO
+  FUERA_DE_OFICINA
+  OTRO
+}
+
+enum TipoAusencia {
+  VACACIONES
+  PERMISO_ECONOMICO
+  PERMISO
+  TIEMPO_POR_TIEMPO
+  PERMUTA
+  INCAPACIDAD
+}
+
+enum EstadoSolicitud {
+  PENDIENTE
+  APROBADA
+  RECHAZADA
+}
+
+enum EstadoVacaciones {
+  PENDIENTE
+  PARCIAL
+  TOMADAS
+  NO_APLICA
+}
+
+enum TipoEvento {
+  CORTE
+  SUSPENSION
+  FESTIVO
+  INTEGRACION
+  OTRO
+}
+
+enum TipoRegla {
+  POR_VENTA // $50 por venta
+  PUNTUALIDAD_ASISTENCIA // $200 (o $100 con vacaciones)
+}
+
+enum EstadoBono {
+  BORRADOR
+  REVISADO
+  AUTORIZADO
+}
+
+enum TipoConcepto {
+  PERCEPCION
+  DESCUENTO
+}
+
+enum EstadoMovimiento {
+  PENDIENTE
+  VALIDADO
+  RECHAZADO
+}
+
+enum CanalNotificacion {
+  INTERNA
+  CORREO
+}
+
+// ------------------------------------------------------------
+// USUARIOS, EMPLEADOS Y AREAS
+// ------------------------------------------------------------
+
+model Usuario {
+  id            Int       @id @default(autoincrement())
+  email         String    @unique
+  passwordHash  String
+  rol           Rol       @default(EMPLEADO)
+  activo        Boolean   @default(true)
+  ultimoAcceso  DateTime?
+  creadoEn      DateTime  @default(now())
+  actualizadoEn DateTime  @updatedAt
+
+  empleado             Empleado?
+  notificaciones       Notificacion[]
+  historial            HistorialOperacion[]
+  registrosRevisados   RegistroAsistencia[] @relation("RegistroRevisadoPor")
+  registrosCapturados  RegistroAsistencia[] @relation("RegistroCapturadoPor")
+  incidenciasResueltas Incidencia[]         @relation("IncidenciaResueltaPor")
+  solicitudesResueltas SolicitudAusencia[]  @relation("SolicitudResueltaPor")
+
+  @@map("usuarios")
+}
+
+// Atencion al Cliente, Soporte Tecnico, Mantenimiento, Personal Tecnico
+model Area {
+  id          Int      @id @default(autoincrement())
+  nombre      String   @unique
+  descripcion String?
+  activo      Boolean  @default(true)
+  creadoEn    DateTime @default(now())
+
+  empleados Empleado[]
+  eventos   EventoCalendario[]
+
+  @@map("areas")
+}
+
+model Empleado {
+  id              Int       @id @default(autoincrement())
+  numeroEmpleado  String    @unique
+  nombre          String
+  apellidos       String
+  alias           String? // como aparece en el Excel de bonos: CAS, MONSE, FRANK...
+  puesto          String?
+  telefono        String?
+  fechaIngreso    DateTime  @db.Date
+  fechaBaja       DateTime? @db.Date
+  motivoBaja      String?
+  activo          Boolean   @default(true)
+  participaEnBonos Boolean  @default(true)
+  creadoEn        DateTime  @default(now())
+  actualizadoEn   DateTime  @updatedAt
+
+  usuarioId    Int        @unique
+  usuario      Usuario    @relation(fields: [usuarioId], references: [id])
+  areaId       Int
+  area         Area       @relation(fields: [areaId], references: [id])
+  supervisorId Int?
+  supervisor   Empleado?  @relation("Supervision", fields: [supervisorId], references: [id])
+  supervisados Empleado[] @relation("Supervision")
+
+  horarios          Horario[]
+  registros         RegistroAsistencia[]
+  asistencias       AsistenciaDiaria[]
+  incidencias       Incidencia[]
+  solicitudes       SolicitudAusencia[] @relation("SolicitudDelEmpleado")
+  permutasConmigo   SolicitudAusencia[] @relation("PermutaConEmpleado")
+  saldosVacaciones  SaldoVacaciones[]
+  ventas            Venta[]
+  comisiones        Comision[]
+  bonos             BonoQuincenal[]
+  movimientosNomina MovimientoNomina[]
+
+  @@index([areaId])
+  @@index([supervisorId])
+  @@map("empleados")
+}
+
+// ------------------------------------------------------------
+// TURNOS (plantillas), PERIODOS Y HORARIOS
+// ------------------------------------------------------------
+
+// Plantillas para asignar rapido ("10 a 18", "8 a 13"...).
+// El horario real de cada dia se guarda en Horario.
+model Turno {
+  id            Int      @id @default(autoincrement())
+  nombre        String   @unique
+  horaEntrada   DateTime @db.Time(0)
+  horaSalida    DateTime @db.Time(0)
+  horaEntrada2  DateTime? @db.Time(0) // turno partido, ej. "13-15 / 18 a 23"
+  horaSalida2   DateTime? @db.Time(0)
+  activo        Boolean  @default(true)
+
+  horarios Horario[]
+
+  @@map("turnos")
+}
+
+// Quincenas: normalmente 1-15 y 16-fin de mes
+model PeriodoQuincenal {
+  id          Int           @id @default(autoincrement())
+  anio        Int
+  mes         Int
+  numero      Int // 1 o 2
+  fechaInicio DateTime      @db.Date
+  fechaFin    DateTime      @db.Date
+  estado      EstadoPeriodo @default(ABIERTO)
+
+  horarios          Horario[]
+  ventas            Venta[]
+  comisiones        Comision[]
+  bonos             BonoQuincenal[]
+  movimientosNomina MovimientoNomina[]
+
+  @@unique([anio, mes, numero])
+  @@map("periodos_quincenales")
+}
+
+// Una celda del calendario: empleado + dia
+model Horario {
+  id              Int       @id @default(autoincrement())
+  fecha           DateTime  @db.Date
+  tipoDia         TipoDia   @default(LABORAL)
+  horaEntrada     DateTime? @db.Time(0)
+  horaSalida      DateTime? @db.Time(0)
+  horaEntrada2    DateTime? @db.Time(0) // segundo bloque si es turno partido
+  horaSalida2     DateTime? @db.Time(0)
+  requiereOficina Boolean   @default(false) // "9 A 15 Oficina"
+  nota            String?
+
+  empleadoId Int
+  empleado   Empleado         @relation(fields: [empleadoId], references: [id])
+  turnoId    Int?
+  turno      Turno?           @relation(fields: [turnoId], references: [id])
+  periodoId  Int
+  periodo    PeriodoQuincenal @relation(fields: [periodoId], references: [id])
+
+  asistencia AsistenciaDiaria?
+
+  @@unique([empleadoId, fecha])
+  @@index([periodoId])
+  @@map("horarios")
+}
+
+// Marcas del encabezado del calendario: CORTE, SUSPENSION, festivos...
+model EventoCalendario {
+  id          Int        @id @default(autoincrement())
+  fecha       DateTime   @db.Date
+  tipo        TipoEvento
+  descripcion String?
+
+  areaId Int? // null = aplica a toda la empresa
+  area   Area? @relation(fields: [areaId], references: [id])
+
+  @@index([fecha])
+  @@map("eventos_calendario")
+}
+
+// Oficina(s) donde se valida la ubicacion de la foto ("FUERA DE OFICINA")
+model UbicacionPermitida {
+  id           Int     @id @default(autoincrement())
+  nombre       String
+  latitud      Decimal @db.Decimal(10, 7)
+  longitud     Decimal @db.Decimal(10, 7)
+  radioMetros  Int     @default(100)
+  activa       Boolean @default(true)
+
+  @@map("ubicaciones_permitidas")
+}
+
+// ------------------------------------------------------------
+// ASISTENCIA
+// ------------------------------------------------------------
+
+// Cada foto (o captura manual) de entrada o salida
+model RegistroAsistencia {
+  id                Int            @id @default(autoincrement())
+  tipo              TipoMovimiento
+  origen            OrigenRegistro @default(FOTO)
+  registradoEn      DateTime       @default(now())
+  fotoRuta          String? // null en captura manual o "SIN FOTO"
+  fechaHoraFoto     DateTime?
+  latitud           Decimal?       @db.Decimal(10, 7)
+  longitud          Decimal?       @db.Decimal(10, 7)
+  ubicacionTexto    String?
+  dentroDeUbicacion Boolean?
+  textoExtraido     String?        @db.Text
+  confianzaLectura  Decimal?       @db.Decimal(5, 2)
+  estadoRevision    EstadoRevision @default(REVISION_MANUAL)
+  motivoRevision    String?
+  revisadoEn        DateTime?
+
+  empleadoId     Int
+  empleado       Empleado @relation(fields: [empleadoId], references: [id])
+  revisadoPorId  Int?
+  revisadoPor    Usuario? @relation("RegistroRevisadoPor", fields: [revisadoPorId], references: [id])
+  capturadoPorId Int?
+  capturadoPor   Usuario? @relation("RegistroCapturadoPor", fields: [capturadoPorId], references: [id])
+
+  comoEntrada AsistenciaDiaria[] @relation("RegistroEntrada")
+  comoSalida  AsistenciaDiaria[] @relation("RegistroSalida")
+
+  @@index([empleadoId, registradoEn])
+  @@map("registros_asistencia")
+}
+
+// Resultado del dia: una fila por empleado por dia
+model AsistenciaDiaria {
+  id                      Int              @id @default(autoincrement())
+  fecha                   DateTime         @db.Date
+  estado                  EstadoAsistencia @default(PENDIENTE)
+  minutosRetardo          Int              @default(0)
+  minutosTrabajados       Int              @default(0)
+  minutosSalidaAnticipada Int              @default(0)
+
+  // Leyenda del Excel: banderas informativas
+  sinFoto        Boolean @default(false)
+  fueraDeOficina Boolean @default(false)
+  sinSalida      Boolean @default(false) // "NO HIZO SALIDA"
+  sinChatAbierto Boolean @default(false)
+  horarioExtra   Boolean @default(false)
+
+  // Si el dia hace perder el bono de puntualidad (retardo, sin foto o inasistencia sin justificar)
+  pierdeBono    Boolean  @default(false)
+  definitivo    Boolean  @default(false)
+  observaciones String?
+  calculadoEn   DateTime @default(now())
+
+  empleadoId Int
+  empleado   Empleado            @relation(fields: [empleadoId], references: [id])
+  horarioId  Int?                @unique
+  horario    Horario?            @relation(fields: [horarioId], references: [id])
+  entradaId  Int?
+  entrada    RegistroAsistencia? @relation("RegistroEntrada", fields: [entradaId], references: [id])
+  salidaId   Int?
+  salida     RegistroAsistencia? @relation("RegistroSalida", fields: [salidaId], references: [id])
+
+  incidencias Incidencia[]
+
+  @@unique([empleadoId, fecha])
+  @@map("asistencias_diarias")
+}
+
+// ------------------------------------------------------------
+// JUSTIFICANTES, VACACIONES, PERMISOS Y PERMUTAS
+// ------------------------------------------------------------
+
+model Incidencia {
+  id                      Int             @id @default(autoincrement())
+  tipo                    TipoIncidencia
+  descripcion             String          @db.Text
+  evidenciaRuta           String?
+  estado                  EstadoSolicitud @default(PENDIENTE)
+  observacionesResolucion String?
+  resueltaEn              DateTime?
+  creadoEn                DateTime        @default(now())
+
+  empleadoId    Int
+  empleado      Empleado          @relation(fields: [empleadoId], references: [id])
+  asistenciaId  Int?
+  asistencia    AsistenciaDiaria? @relation(fields: [asistenciaId], references: [id])
+  resueltaPorId Int?
+  resueltaPor   Usuario?          @relation("IncidenciaResueltaPor", fields: [resueltaPorId], references: [id])
+
+  @@index([empleadoId, estado])
+  @@map("incidencias")
+}
+
+// Dias de vacaciones segun antiguedad (12, 14, 16, 18, 20...), configurable
+model PoliticaVacaciones {
+  id                 Int @id @default(autoincrement())
+  aniosAntiguedad    Int @unique
+  diasCorresponden   Int
+
+  @@map("politica_vacaciones")
+}
+
+// Una fila por empleado por anio: reemplaza la tabla de vacaciones del Excel
+model SaldoVacaciones {
+  id               Int              @id @default(autoincrement())
+  anio             Int
+  aniosLaborados   Int
+  diasCorresponden Int
+  diasTomados      Int              @default(0)
+  estado           EstadoVacaciones @default(PENDIENTE)
+  observaciones    String?
+
+  empleadoId Int
+  empleado   Empleado @relation(fields: [empleadoId], references: [id])
+
+  @@unique([empleadoId, anio])
+  @@map("saldos_vacaciones")
+}
+
+// Vacaciones, permisos economicos, tiempo por tiempo, permutas, incapacidades
+model SolicitudAusencia {
+  id                      Int             @id @default(autoincrement())
+  tipo                    TipoAusencia
+  fechaInicio             DateTime        @db.Date
+  fechaFin                DateTime        @db.Date
+  diasSolicitados         Int?
+  esEmergencia            Boolean         @default(false) // vacaciones piden 1 mes de anticipacion salvo emergencia
+  motivo                  String?
+  evidenciaRuta           String?
+  fechaCompensacion       DateTime?       @db.Date // dia que se recupera (tiempo x tiempo) o se intercambia (permuta)
+  estado                  EstadoSolicitud @default(PENDIENTE)
+  observacionesResolucion String?
+  resueltaEn              DateTime?
+  creadoEn                DateTime        @default(now())
+
+  empleadoId        Int
+  empleado          Empleado @relation("SolicitudDelEmpleado", fields: [empleadoId], references: [id])
+  empleadoCompensaId Int? // la otra persona en una permuta
+  empleadoCompensa  Empleado? @relation("PermutaConEmpleado", fields: [empleadoCompensaId], references: [id])
+  resueltaPorId     Int?
+  resueltaPor       Usuario? @relation("SolicitudResueltaPor", fields: [resueltaPorId], references: [id])
+
+  @@index([empleadoId, estado])
+  @@index([fechaInicio, fechaFin])
+  @@map("solicitudes_ausencia")
+}
+
+// ------------------------------------------------------------
+// CLIENTES (WispHub), VENTAS Y BONOS
+// ------------------------------------------------------------
+
+// wisphubId = el ID de venta que hoy se captura a mano (ej. 9934)
+model Cliente {
+  id                   Int       @id @default(autoincrement())
+  wisphubId            String    @unique
+  nombre               String?
+  ultimaSincronizacion DateTime?
+  creadoEn             DateTime  @default(now())
+
+  ventas Venta[]
+
+  @@map("clientes")
+}
+
+model Venta {
+  id             Int      @id @default(autoincrement())
+  folioOperacion String?  @unique
+  fecha          DateTime @db.Date
+  descripcion    String?
+  monto          Decimal? @db.Decimal(12, 2)
+  creadoEn       DateTime @default(now())
+
+  empleadoId Int
+  empleado   Empleado         @relation(fields: [empleadoId], references: [id])
+  // Una venta por cliente (evita pagar dos veces el mismo ID). Quitar @unique si hay re-ventas.
+  clienteId  Int              @unique
+  cliente    Cliente          @relation(fields: [clienteId], references: [id])
+  periodoId  Int
+  periodo    PeriodoQuincenal @relation(fields: [periodoId], references: [id])
+
+  comisiones Comision[]
+
+  @@index([empleadoId, periodoId])
+  @@map("ventas")
+}
+
+// Reglas configurables. Valores vistos en el Excel (por confirmar con el cliente):
+// POR_VENTA = 50 ; PUNTUALIDAD_ASISTENCIA = 200 y montoConVacaciones = 100
+model ReglaBono {
+  id                Int       @id @default(autoincrement())
+  nombre            String
+  tipo              TipoRegla
+  monto             Decimal   @db.Decimal(10, 2)
+  montoConVacaciones Decimal? @db.Decimal(10, 2)
+  condiciones       Json?
+  vigenteDesde      DateTime  @db.Date
+  vigenteHasta      DateTime? @db.Date
+  activa            Boolean   @default(true)
+
+  comisiones Comision[]
+
+  @@map("reglas_bono")
+}
+
+// Detalle: una comision por venta (conserva el origen del calculo)
+model Comision {
+  id          Int        @id @default(autoincrement())
+  importe     Decimal    @db.Decimal(12, 2)
+  estado      EstadoBono @default(BORRADOR)
+  calculadaEn DateTime   @default(now())
+
+  ventaId    Int
+  venta      Venta            @relation(fields: [ventaId], references: [id])
+  empleadoId Int
+  empleado   Empleado         @relation(fields: [empleadoId], references: [id])
+  reglaId    Int
+  regla      ReglaBono        @relation(fields: [reglaId], references: [id])
+  periodoId  Int
+  periodo    PeriodoQuincenal @relation(fields: [periodoId], references: [id])
+
+  @@unique([ventaId, reglaId])
+  @@index([empleadoId, periodoId])
+  @@map("comisiones")
+}
+
+// Resumen por empleado por quincena: la tabla "RESUMEN DE BONOS" del Excel
+model BonoQuincenal {
+  id                 Int        @id @default(autoincrement())
+  totalVentas        Int        @default(0)
+  importeVentas      Decimal    @default(0) @db.Decimal(12, 2)
+  importePuntualidad Decimal    @default(0) @db.Decimal(12, 2)
+  conVacaciones      Boolean    @default(false) // medio bono
+  perdioPuntualidad  Boolean    @default(false)
+  total              Decimal    @default(0) @db.Decimal(12, 2)
+  observaciones      String?    @db.Text // "Retardo nov 6 (10:11); Sin foto nov 1"
+  estado             EstadoBono @default(BORRADOR)
+  calculadoEn        DateTime   @default(now())
+
+  empleadoId Int
+  empleado   Empleado         @relation(fields: [empleadoId], references: [id])
+  periodoId  Int
+  periodo    PeriodoQuincenal @relation(fields: [periodoId], references: [id])
+
+  @@unique([empleadoId, periodoId])
+  @@map("bonos_quincenales")
+}
+
+// ------------------------------------------------------------
+// NOMINA
+// ------------------------------------------------------------
+
+model ConceptoNomina {
+  id          Int          @id @default(autoincrement())
+  nombre      String       @unique
+  tipo        TipoConcepto
+  descripcion String?
+  activo      Boolean      @default(true)
+
+  movimientos MovimientoNomina[]
+
+  @@map("conceptos_nomina")
+}
+
+model MovimientoNomina {
+  id           Int              @id @default(autoincrement())
+  importe      Decimal          @db.Decimal(12, 2)
+  origen       String? // BONO, INCIDENCIA, MANUAL...
+  referenciaId Int?
+  detalle      String?
+  estado       EstadoMovimiento @default(PENDIENTE)
+  creadoEn     DateTime         @default(now())
+
+  empleadoId Int
+  empleado   Empleado         @relation(fields: [empleadoId], references: [id])
+  periodoId  Int
+  periodo    PeriodoQuincenal @relation(fields: [periodoId], references: [id])
+  conceptoId Int
+  concepto   ConceptoNomina   @relation(fields: [conceptoId], references: [id])
+
+  @@index([empleadoId, periodoId])
+  @@map("movimientos_nomina")
+}
+
+// ------------------------------------------------------------
+// NOTIFICACIONES, HISTORIAL Y CONFIGURACION
+// ------------------------------------------------------------
+
+model Notificacion {
+  id        Int               @id @default(autoincrement())
+  tipo      String
+  titulo    String
+  mensaje   String            @db.Text
+  canal     CanalNotificacion @default(INTERNA)
+  leida     Boolean           @default(false)
+  enviadaEn DateTime?
+  creadoEn  DateTime          @default(now())
+
+  usuarioId Int
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  @@index([usuarioId, leida])
+  @@map("notificaciones")
+}
+
+model HistorialOperacion {
+  id              Int      @id @default(autoincrement())
+  accion          String
+  entidad         String
+  entidadId       Int?
+  datosAnteriores Json?
+  datosNuevos     Json?
+  creadoEn        DateTime @default(now())
+
+  usuarioId Int?
+  usuario   Usuario? @relation(fields: [usuarioId], references: [id])
+
+  @@index([entidad, entidadId])
+  @@map("historial_operaciones")
+}
+
+// Parametros del sistema. Valores iniciales sugeridos:
+//   tolerancia_minutos = 10
+//   anticipacion_vacaciones_dias = 30
+//   permisos_economicos_habilitados = false
+model Configuracion {
+  clave       String  @id
+  valor       Json
+  descripcion String?
+
+  @@map("configuracion")
 }
